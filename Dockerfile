@@ -9,6 +9,7 @@ ENV PYTHONPATH=/app/src \
 COPY pyproject.toml README.md ./
 COPY src ./src
 RUN useradd --create-home appuser && mkdir -p /data && chown appuser /data
+RUN chmod -R a+rX /app
 USER appuser
 VOLUME ["/data"]
 EXPOSE 8082

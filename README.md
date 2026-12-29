@@ -63,6 +63,8 @@ make test && make demo
 docker compose up --build
 ```
 
+Docker build and run verified Dec 29, 2026: image `williekay/transaction-anomaly-scorer:local` built from this Dockerfile and the container health endpoint returned 200.
+
 Config: `ANOMALY_HOST/PORT/DB_PATH/LOG_LEVEL` or JSON via `--config`.
 Tuning in `ScorerConfig`: cold-start minimum (20), threshold (2.0),
 baseline window (500), per-factor weights.
