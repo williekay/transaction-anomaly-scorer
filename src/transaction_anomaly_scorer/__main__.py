@@ -1,6 +1,5 @@
-"""python -m transaction_anomaly_scorer runs the synthetic demo."""
-
-from .demo import run_demo
+"""python -m transaction_anomaly_scorer [demo|serve|seed|evaluate|score-file|summary|reset]"""
+from .cli import main
 
 if __name__ == "__main__":
-    run_demo()
+    raise SystemExit(main())

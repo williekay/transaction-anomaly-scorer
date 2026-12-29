@@ -39,6 +39,8 @@ class Transaction:
     def __post_init__(self) -> None:
         if self.amount <= 0:
             raise ValueError(f"amount must be positive, got {self.amount}")
+        if not self.account_id or not self.category:
+            raise ValueError("account_id and category are required")
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,14 @@ class ScorerConfig:
     rare_category_score: float = 0.8
     unseen_hour_score: float = 2.6
     rare_hour_score: float = 0.8
+    unseen_merchant_score: float = 0.6
+    unseen_weekday_score: float = 0.5
+
+    def __post_init__(self) -> None:
+        if self.min_history < 1 or self.baseline_window < self.min_history:
+            raise ValueError("need 1 <= min_history <= baseline_window")
+        if self.threshold <= 0:
+            raise ValueError("threshold must be positive")
 
 
 class _Baseline:
@@ -122,6 +132,19 @@ class _Baseline:
         neighbours = sum(counts.get((hour + d) % 24, 0) for d in (-1, 0, 1))
         return neighbours / len(self.txns)
 
+    def merchant_share(self, merchant: str) -> float:
+        if not merchant:
+            return 1.0
+        counts = Counter(t.merchant for t in self.txns if t.merchant)
+        return counts.get(merchant, 0) / len(self.txns) if counts else 1.0
+
+    def weekday_share(self, weekday: int) -> float:
+        counts = Counter(t.timestamp.weekday() for t in self.txns)
+        return counts.get(weekday, 0) / len(self.txns)
+
+    def amount_percentile(self, amount: float) -> float:
+        return sum(1 for t in self.txns if t.amount <= amount) / len(self.txns)
+
     def recent_count(self, when: datetime, span: timedelta) -> int:
         return sum(1 for t in self.txns if when - span <= t.timestamp <= when)
 
@@ -152,6 +175,56 @@ class AnomalyScorer:
         if not baseline or len(baseline) == 0:
             return None
         return baseline.amount_stats()[0]
+
+    def reset_account(self, account_id: str) -> bool:
+        """Forget a baseline (life change, account recovery). Returns
+        whether one existed. This is the deliberate escape hatch for the
+        contamination guard flagging a permanent behaviour change."""
+        return self._baselines.pop(account_id, None) is not None
+
+    def force_feed(self, txn: Transaction) -> int:
+        """Fold a transaction into the baseline even if it would flag.
+        For analyst-confirmed legitimate behaviour only; returns new size."""
+        baseline = self._baselines.setdefault(
+            txn.account_id, _Baseline(self.config.baseline_window))
+        baseline.add(txn)
+        return len(baseline)
+
+    def account_summary(self, account_id: str) -> dict | None:
+        baseline = self._baselines.get(account_id)
+        if not baseline or len(baseline) == 0:
+            return None
+        mean, std, _, _ = baseline.amount_stats()
+        txns = list(baseline.txns)
+        half = max(len(txns) // 2, 1)
+        older = sum(t.amount for t in txns[:half]) / half
+        newer = sum(t.amount for t in txns[half:]) / max(len(txns) - half, 1)
+        return {"account_id": account_id, "baseline_size": len(baseline),
+                "amount_mean": round(mean, 2), "amount_std": round(std, 2),
+                "categories": sorted({t.category for t in txns}),
+                "merchants": sorted({t.merchant for t in txns if t.merchant}),
+                "active_hours": sorted({t.timestamp.hour for t in txns}),
+                "drift_ratio_newer_vs_older": round(newer / older, 3) if older else None}
+
+    def export_state(self) -> dict:
+        return {account: [{"timestamp": t.timestamp.isoformat(),
+                           "amount": t.amount, "category": t.category,
+                           "merchant": t.merchant} for t in baseline.txns]
+                for account, baseline in self._baselines.items()}
+
+    def import_state(self, state: dict) -> int:
+        count = 0
+        for account, rows in state.items():
+            baseline = _Baseline(self.config.baseline_window)
+            for row in rows:
+                baseline.add(Transaction(
+                    account_id=account,
+                    timestamp=datetime.fromisoformat(row["timestamp"]),
+                    amount=float(row["amount"]), category=row["category"],
+                    merchant=row.get("merchant", "")))
+                count += 1
+            self._baselines[account] = baseline
+        return count
 
     def score(self, txn: Transaction, *, update: bool = True) -> ScoreResult:
         """Score one transaction; by default fold it into the baseline
@@ -265,6 +338,33 @@ class AnomalyScorer:
                 f"typical {expected_hourly:.2f}/hour"
             )
         factors.append(Factor("frequency", freq_contrib, freq_detail))
+
+        # Merchant novelty is deliberately weak, and only counts inside a
+        # known category: an unseen merchant in an unseen category is the
+        # same evidence as the category factor, and counting both cascades
+        # (the contamination guard then never lets the category in).
+        merchant_share = baseline.merchant_share(txn.merchant)
+        if txn.merchant and merchant_share == 0.0 and cat_share > 0.0:
+            factors.append(Factor(
+                "merchant", cfg.unseen_merchant_score * novelty_scale,
+                f"merchant '{txn.merchant}' never seen for this account"))
+        else:
+            factors.append(Factor(
+                "merchant", 0.0,
+                f"merchant '{txn.merchant or 'unspecified'}' is "
+                f"{merchant_share:.1%} of baseline"))
+
+        weekday_share = baseline.weekday_share(txn.timestamp.weekday())
+        if weekday_share == 0.0:
+            factors.append(Factor(
+                "weekday", cfg.unseen_weekday_score * novelty_scale,
+                f"no baseline activity on weekday {txn.timestamp.weekday()} "
+                "(0=Monday)"))
+        else:
+            factors.append(Factor(
+                "weekday", 0.0,
+                f"weekday {txn.timestamp.weekday()} is {weekday_share:.1%} "
+                "of baseline activity"))
 
         factors.sort(key=lambda f: f.contribution, reverse=True)
         total = sum(f.contribution for f in factors)

@@ -130,7 +130,7 @@ class TestExplainabilityAndIsolation(unittest.TestCase):
                                   category="gift_cards"))
         names = [f.name for f in result.factors]
         self.assertEqual(
-            set(names), {"amount", "category", "hour", "frequency"}
+            set(names), {"amount", "category", "hour", "frequency", "merchant", "weekday"}
         )
         contributions = [f.contribution for f in result.factors]
         self.assertEqual(contributions, sorted(contributions, reverse=True))
