@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "transaction-anomaly-scorer"
+version = "0.1.0"
+description = "Per-account statistical transaction anomaly scoring with explainable factors"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "William Kwaw Nrenzah" }]
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
